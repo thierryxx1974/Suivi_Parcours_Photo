@@ -169,9 +169,18 @@
                 <div id="map" class="w-full h-full"></div>
 
                 <!-- Badge précision GPS -->
-                <div class="absolute left-3 top-3 z-[400] px-2.5 py-1 rounded-full bg-oled/85 backdrop-blur border border-zinc-700 text-[11px] font-semibold text-zinc-200 flex items-center gap-1.5 shadow-lg">
+                <button id="gpsStatusBtn" type="button" title="Cliquer pour activer ou relancer le GPS"
+                        class="absolute left-3 top-3 z-[400] px-2.5 py-1.5 rounded-full bg-oled/85 hover:bg-zinc-900 backdrop-blur border border-zinc-700 text-[11px] font-semibold text-zinc-200 flex items-center gap-1.5 shadow-lg transition">
                     <i id="gpsSignalIcon" class="ph ph-broadcast text-zinc-400"></i>
-                    <span id="gpsAccuracyText">GPS en attente</span>
+                    <span id="gpsAccuracyText">Autoriser le GPS</span>
+                </button>
+
+                <!-- Bandeau d'aide/autorisation GPS (visible si bloqué ou non sécurisé) -->
+                <div id="gpsHelpBanner" class="hidden absolute left-3 right-3 top-12 z-[410] bg-zinc-900/95 backdrop-blur border border-amber-500/50 rounded-xl p-2.5 text-[11px] text-zinc-200 shadow-2xl flex items-center justify-between gap-2">
+                    <span id="gpsHelpText" class="leading-snug">Cliquez pour autoriser la géolocalisation dans Edge.</span>
+                    <button id="gpsRetryBtn" type="button" class="shrink-0 px-2.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white font-bold">
+                        Autoriser
+                    </button>
                 </div>
 
                 <!-- Sélecteur des 8 fonds de carte -->
@@ -656,7 +665,10 @@
             });
 
             document.getElementById('centerMapBtn').addEventListener('click', () => {
-                map.setView([state.currentPos.lat, state.currentPos.lon], Math.max(map.getZoom(), 15), { animate: true });
+                if (map) {
+                    map.setView([state.currentPos.lat, state.currentPos.lon], Math.max(map.getZoom(), 15), { animate: true });
+                }
+                requestSingleGpsFix(true);
             });
 
             setTimeout(() => map.invalidateSize(), 200);
@@ -898,6 +910,178 @@
         }
 
         // ==================== ENREGISTREMENT GPS RÉEL ====================
+        function showGpsBanner(message, buttonLabel = 'Autoriser') {
+            const banner = document.getElementById('gpsHelpBanner');
+            const textEl = document.getElementById('gpsHelpText');
+            const btn = document.getElementById('gpsRetryBtn');
+            if (!banner || !textEl || !btn) return;
+            textEl.textContent = message;
+            btn.textContent = buttonLabel;
+            banner.classList.remove('hidden');
+        }
+
+        function hideGpsBanner() {
+            const banner = document.getElementById('gpsHelpBanner');
+            if (banner) banner.classList.add('hidden');
+        }
+
+        async function checkGpsPermission() {
+            if (!window.isSecureContext && location.hostname !== 'localhost' && location.hostname !== '127.0.0.1') {
+                document.getElementById('gpsAccuracyText').textContent = 'HTTPS requis (GitHub Pages)';
+                document.getElementById('gpsSignalIcon').className = 'ph ph-lock-open text-amber-400';
+                showGpsBanner('Edge bloque le GPS hors HTTPS. Ouvrez la page depuis votre lien GitHub Pages (https://...).', 'Réessayer');
+                return 'insecure';
+            }
+            if (!navigator.geolocation) {
+                document.getElementById('gpsAccuracyText').textContent = 'GPS non supporté';
+                return 'unsupported';
+            }
+            if (navigator.permissions && navigator.permissions.query) {
+                try {
+                    const perm = await navigator.permissions.query({ name: 'geolocation' });
+                    perm.onchange = () => {
+                        if (perm.state === 'granted') {
+                            hideGpsBanner();
+                            requestSingleGpsFix(true);
+                        } else if (perm.state === 'denied') {
+                            showGpsBanner('GPS bloqué par Edge. Cliquez sur le cadenas 🔒 à gauche de l\'URL > Autorisations > Localisation : Autoriser, puis rechargez.', 'Réessayer');
+                        }
+                    };
+                    if (perm.state === 'prompt') {
+                        document.getElementById('gpsAccuracyText').textContent = 'Autoriser le GPS';
+                        showGpsBanner('Cliquez sur « Autoriser » pour activer la demande de localisation dans Edge.', 'Autoriser');
+                    } else if (perm.state === 'denied') {
+                        document.getElementById('gpsAccuracyText').textContent = 'GPS bloqué dans Edge';
+                        document.getElementById('gpsSignalIcon').className = 'ph ph-warning text-red-400';
+                        showGpsBanner('GPS bloqué par Edge. Cliquez sur le cadenas 🔒 à gauche de l\'URL > Autorisations > Localisation : Autoriser, puis rechargez.', 'Réessayer');
+                    }
+                    return perm.state;
+                } catch (e) {
+                    return 'unknown';
+                }
+            }
+            return 'unknown';
+        }
+
+        function handleGpsError(err) {
+            const textEl = document.getElementById('gpsAccuracyText');
+            const iconEl = document.getElementById('gpsSignalIcon');
+            iconEl.className = 'ph ph-warning text-red-400';
+
+            if (!err) {
+                textEl.textContent = 'GPS indisponible';
+                return;
+            }
+            if (err.code === 1) {
+                textEl.textContent = 'GPS refusé';
+                showGpsBanner('GPS refusé. Sous Edge : cliquez sur le cadenas 🔒 dans la barre d\'adresse > Localisation > Autoriser, puis rechargez.', 'Réessayer');
+                showToast('Autorisez la localisation via le cadenas 🔒 de la barre d\'adresse Edge.');
+            } else if (err.code === 2) {
+                textEl.textContent = 'Signal GPS introuvable';
+                showGpsBanner('Signal GPS introuvable. Activez la localisation Windows/Android puis réessayez.', 'Réessayer');
+                showToast('Signal GPS introuvable. Activez la localisation de l\'appareil.');
+            } else if (err.code === 3) {
+                textEl.textContent = 'Délai GPS dépassé';
+                showToast('Délai GPS dépassé. Nouvelle tentative…');
+            } else {
+                textEl.textContent = 'Erreur GPS';
+            }
+        }
+
+        function applyGpsPosition(pos, recordPoint = false) {
+            hideGpsBanner();
+            const { latitude, longitude, altitude, speed, accuracy } = pos.coords;
+            const acc = Math.round(accuracy || 0);
+            document.getElementById('gpsAccuracyText').textContent = `GPS ±${acc} m`;
+            document.getElementById('gpsSignalIcon').className = acc <= 25
+                ? 'ph ph-broadcast text-emerald-400'
+                : 'ph ph-broadcast text-amber-400';
+
+            const firstFix = !state.weatherFetched;
+            state.currentPos = { lat: latitude, lon: longitude };
+            if (altitude !== null && altitude !== undefined) {
+                state.currentAltM = altitude;
+            }
+
+            if (map && currentMarker) {
+                currentMarker.setLatLng([latitude, longitude]);
+                if (firstFix || !state.isRecording) {
+                    map.setView([latitude, longitude], Math.max(map.getZoom(), 15), { animate: true });
+                }
+            }
+
+            if (firstFix) {
+                fetchWeather(latitude, longitude, state.selectedWeatherDate);
+            }
+
+            if (recordPoint && state.isRecording && !state.isPaused) {
+                let speedKmh = (speed !== null && speed >= 0) ? speed * 3.6 : null;
+                if (speedKmh === null) {
+                    const last = state.trackPoints[state.trackPoints.length - 1];
+                    if (last) {
+                        const dtSec = (Date.now() - new Date(last.timestamp).getTime()) / 1000;
+                        const dKm = haversineKm(last.lat, last.lon, latitude, longitude);
+                        speedKmh = dtSec > 0 ? Math.min(250, (dKm / dtSec) * 3600) : 0;
+                    } else {
+                        speedKmh = 0;
+                    }
+                }
+                addTrackPoint(latitude, longitude, altitude, speedKmh);
+            } else {
+                updateMetricsUI();
+            }
+        }
+
+        function requestSingleGpsFix(userTriggered = false) {
+            if (!navigator.geolocation) {
+                document.getElementById('gpsAccuracyText').textContent = 'GPS non supporté';
+                return;
+            }
+            document.getElementById('gpsAccuracyText').textContent = 'Recherche GPS…';
+            document.getElementById('gpsSignalIcon').className = 'ph ph-broadcast text-blue-400';
+
+            // Tentative rapide en haute précision (satellite)
+            navigator.geolocation.getCurrentPosition(
+                (pos) => applyGpsPosition(pos, false),
+                (err) => {
+                    // Repli automatique en précision réseau / Wi-Fi (plus fiable en intérieur)
+                    if (err && (err.code === 2 || err.code === 3)) {
+                        document.getElementById('gpsAccuracyText').textContent = 'Recherche Wi-Fi…';
+                        navigator.geolocation.getCurrentPosition(
+                            (pos) => applyGpsPosition(pos, false),
+                            (fallbackErr) => handleGpsError(fallbackErr),
+                            { enableHighAccuracy: false, timeout: 12000, maximumAge: 60000 }
+                        );
+                    } else {
+                        handleGpsError(err);
+                    }
+                },
+                { enableHighAccuracy: true, timeout: 6000, maximumAge: 10000 }
+            );
+        }
+
+        function startGpsWatch(highAccuracy = true) {
+            if (state.watchId !== null) {
+                navigator.geolocation.clearWatch(state.watchId);
+                state.watchId = null;
+            }
+            state.watchId = navigator.geolocation.watchPosition(
+                (pos) => applyGpsPosition(pos, true),
+                (err) => {
+                    if (highAccuracy && err && (err.code === 2 || err.code === 3)) {
+                        startGpsWatch(false);
+                    } else {
+                        handleGpsError(err);
+                    }
+                },
+                {
+                    enableHighAccuracy: highAccuracy,
+                    maximumAge: highAccuracy ? 1000 : 10000,
+                    timeout: 15000
+                }
+            );
+        }
+
         function addTrackPoint(lat, lon, alt, speedKmh) {
             if (state.isPaused) return;
 
@@ -963,27 +1147,11 @@
             state.isPaused = false;
             startTimer();
             setRecordingUI(true, false);
+            document.getElementById('gpsAccuracyText').textContent = 'Recherche GPS…';
+            document.getElementById('gpsSignalIcon').className = 'ph ph-broadcast text-blue-400';
             showToast('Enregistrement GPS démarré');
 
-            state.watchId = navigator.geolocation.watchPosition(
-                (pos) => {
-                    const { latitude, longitude, altitude, speed, accuracy } = pos.coords;
-                    document.getElementById('gpsAccuracyText').textContent = `GPS ±${Math.round(accuracy)} m`;
-                    document.getElementById('gpsSignalIcon').className = 'ph ph-broadcast text-emerald-400';
-
-                    if (!state.weatherFetched) fetchWeather(latitude, longitude, state.selectedWeatherDate);
-                    if (state.isPaused) return;
-
-                    const speedKmh = (speed !== null && speed >= 0) ? speed * 3.6 : 0;
-                    addTrackPoint(latitude, longitude, altitude, speedKmh);
-                },
-                (err) => {
-                    document.getElementById('gpsAccuracyText').textContent = 'GPS refusé ou indisponible';
-                    document.getElementById('gpsSignalIcon').className = 'ph ph-warning text-red-400';
-                    showToast('Impossible d\'accéder au GPS. Vérifiez vos autorisations.');
-                },
-                { enableHighAccuracy: true, maximumAge: 1000, timeout: 15000 }
-            );
+            startGpsWatch(true);
         });
 
         document.getElementById('pauseBtn').addEventListener('click', () => {
@@ -1321,10 +1489,19 @@
         });
 
         // Démarrage propre après chargement de la page
-        window.addEventListener('load', () => {
+        window.addEventListener('load', async () => {
             initMaps();
             initWeatherCalendar();
             fetchWeather(state.currentPos.lat, state.currentPos.lon, state.selectedWeatherDate);
+
+            // Clics directs pour déclencher la fenêtre d'autorisation GPS sur Edge / mobile
+            document.getElementById('gpsStatusBtn').addEventListener('click', () => requestSingleGpsFix(true));
+            document.getElementById('gpsRetryBtn').addEventListener('click', () => requestSingleGpsFix(true));
+
+            const permState = await checkGpsPermission();
+            if (permState !== 'denied' && permState !== 'insecure' && permState !== 'unsupported') {
+                requestSingleGpsFix(false);
+            }
             updateMetricsUI();
         });
     </script>
