@@ -1,0 +1,1332 @@
+<!DOCTYPE html>
+<html lang="fr" class="dark">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Suivi Parcours GPS</title>
+
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = {
+            darkMode: 'class',
+            theme: {
+                extend: {
+                    fontFamily: { sans: ['Inter', 'system-ui', 'sans-serif'] },
+                    colors: {
+                        oled: '#09090b',
+                        surface: '#18181b',
+                        surfaceLight: '#27272a'
+                    }
+                }
+            }
+        }
+    </script>
+
+    <!-- Google Font Inter -->
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&display=swap" rel="stylesheet">
+
+    <!-- Phosphor Icons -->
+    <script src="https://unpkg.com/@phosphor-icons/web"></script>
+
+    <!-- Leaflet CSS (avec fallback cdnjs) -->
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+          onerror="this.onerror=null;this.href='https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.css';" />
+
+    <!-- Leaflet JS (avec fallback cdnjs) -->
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+    <script>
+        if (typeof L === 'undefined') {
+            document.write('<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.js"><\/script>');
+        }
+    </script>
+
+    <style>
+        html, body {
+            background-color: #09090b;
+            color: #f4f4f5;
+            font-family: 'Inter', system-ui, sans-serif;
+            margin: 0;
+            padding: 0;
+            height: 100%;
+            overflow: hidden;
+            -webkit-tap-highlight-color: transparent;
+        }
+
+        /* Cartes Leaflet à contraste optimal */
+        .leaflet-container {
+            background: #09090b;
+            font-family: 'Inter', sans-serif;
+            width: 100% !important;
+            height: 100% !important;
+            z-index: 10;
+        }
+        .leaflet-control-attribution {
+            background: rgba(9, 9, 11, 0.78) !important;
+            color: #a1a1aa !important;
+            font-size: 9px !important;
+            border-top-left-radius: 8px;
+        }
+        .leaflet-control-attribution a {
+            color: #60a5fa !important;
+        }
+        .leaflet-popup-content-wrapper {
+            background: #18181b;
+            color: #f4f4f5;
+            border: 1px solid #3f3f46;
+            border-radius: 14px;
+        }
+        .leaflet-popup-tip {
+            background: #18181b;
+        }
+
+        @keyframes pulseRec {
+            0%, 100% { opacity: 1; transform: scale(1); }
+            50% { opacity: 0.4; transform: scale(0.92); }
+        }
+        .animate-rec {
+            animation: pulseRec 1.4s infinite ease-in-out;
+        }
+
+        .no-scrollbar::-webkit-scrollbar { display: none; }
+        .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+
+        /* Curseur temporel tactile large */
+        input[type="range"].replay-slider {
+            -webkit-appearance: none;
+            appearance: none;
+            background: #27272a;
+            height: 8px;
+            border-radius: 999px;
+            outline: none;
+        }
+        input[type="range"].replay-slider::-webkit-slider-thumb {
+            -webkit-appearance: none;
+            appearance: none;
+            width: 22px;
+            height: 22px;
+            border-radius: 50%;
+            background: #10b981;
+            border: 3px solid #ffffff;
+            cursor: pointer;
+            box-shadow: 0 2px 8px rgba(0, 0, 0, 0.5);
+        }
+
+        /* Icône de calendrier visible en thème sombre */
+        input[type="date"]::-webkit-calendar-picker-indicator {
+            filter: invert(1);
+            cursor: pointer;
+        }
+    </style>
+</head>
+<body class="flex flex-col h-[100dvh] w-full bg-oled text-zinc-100 select-none">
+
+    <!-- EN-TÊTE SUPÉRIEUR FIXE -->
+    <header class="shrink-0 z-30 bg-surface/95 backdrop-blur border-b border-zinc-800 px-3 py-2.5 flex items-center justify-between gap-2">
+        <!-- Sélecteur du mode de déplacement -->
+        <div class="flex items-center gap-2 min-w-0">
+            <select id="modeSelect" aria-label="Mode de déplacement"
+                    class="bg-oled border border-zinc-700 text-white text-sm font-bold rounded-xl px-3 py-2 focus:outline-none focus:ring-2 focus:ring-blue-500">
+                <option value="auto">🚗 Auto</option>
+                <option value="moto">🏍️ Moto</option>
+                <option value="velo">🚴 Vélo</option>
+                <option value="pied">🚶 À pieds</option>
+            </select>
+        </div>
+
+        <!-- Météo du jour (bouton cliquable pour ouvrir le calendrier) -->
+        <button id="weatherWidgetBtn" type="button" aria-label="Choisir la date de la météo"
+                class="flex items-center gap-2 bg-oled/80 hover:bg-zinc-900 active:scale-[0.97] border border-zinc-700 rounded-xl px-2.5 py-1.5 text-xs text-left transition">
+            <span id="weatherIcon" class="text-base leading-none">🌤️</span>
+            <div class="flex flex-col leading-tight">
+                <div class="flex items-center gap-1">
+                    <span id="weatherTemp" class="font-bold text-white">-- °C</span>
+                    <i class="ph ph-calendar-blank text-[11px] text-blue-400"></i>
+                </div>
+                <span id="weatherDateLabel" class="text-[10px] text-zinc-400">Aujourd'hui • Vent -- km/h</span>
+            </div>
+        </button>
+
+        <!-- Badge Statut REC / PAUSE -->
+        <div id="statusBadge" class="hidden items-center gap-1.5 px-2.5 py-1.5 rounded-full bg-red-500/15 border border-red-500/40 text-red-400 text-xs font-extrabold tracking-wide">
+            <span id="statusDot" class="w-2 h-2 rounded-full bg-red-500 animate-rec"></span>
+            <span id="statusText">REC</span>
+        </div>
+    </header>
+
+    <!-- CONTENU PRINCIPAL (ONGLETS) -->
+    <main class="relative flex-1 w-full overflow-hidden">
+
+        <!-- ========================================================= -->
+        <!-- ONGLET 1 : TABLEAU DE BORD / CARTE & CONTRÔLES            -->
+        <!-- ========================================================= -->
+        <section id="tab-dashboard" class="absolute inset-0 flex flex-col overflow-y-auto no-scrollbar pb-2">
+
+            <!-- Conteneur de la carte Leaflet (hauteur explicite obligatoire) -->
+            <div id="mapContainer" class="relative w-full shrink-0 bg-zinc-950 border-b border-zinc-800" style="height: 42vh; min-height: 290px;">
+                <div id="map" class="w-full h-full"></div>
+
+                <!-- Badge précision GPS -->
+                <div class="absolute left-3 top-3 z-[400] px-2.5 py-1 rounded-full bg-oled/85 backdrop-blur border border-zinc-700 text-[11px] font-semibold text-zinc-200 flex items-center gap-1.5 shadow-lg">
+                    <i id="gpsSignalIcon" class="ph ph-broadcast text-zinc-400"></i>
+                    <span id="gpsAccuracyText">GPS en attente</span>
+                </div>
+
+                <!-- Sélecteur des 8 fonds de carte -->
+                <div class="absolute left-3 bottom-3 z-[400] max-w-[78%]">
+                    <select id="mapLayerSelect" aria-label="Fond de carte"
+                            class="bg-surface/95 backdrop-blur border border-zinc-600 text-white text-xs font-bold rounded-xl px-2.5 py-2 shadow-xl focus:outline-none focus:ring-2 focus:ring-blue-500">
+                        <option value="osm">🗺️ Route (Esri)</option>
+                        <option value="satellite">🛰️ Satellite (Esri)</option>
+                        <option value="hybrid">🌍 Hybride (Esri)</option>
+                        <option value="topo">⛰️ Topographique (Esri)</option>
+                        <option value="relief">🏞️ Relief / Terrain (Esri)</option>
+                        <option value="light">☀️ Clair (Esri Canvas)</option>
+                        <option value="dark">🌙 Sombre (Esri Canvas)</option>
+                        <option value="cycle">🚴 Pistes cyclables (CyclOSM)</option>
+                    </select>
+                </div>
+
+                <!-- Bouton centrer sur la position GPS -->
+                <button id="centerMapBtn" type="button" title="Centrer sur ma position"
+                        class="absolute right-3 bottom-3 z-[400] p-3 rounded-full bg-surface/95 backdrop-blur border border-zinc-600 text-white shadow-xl active:scale-95 transition">
+                    <i class="ph ph-crosshair text-xl"></i>
+                </button>
+            </div>
+
+            <!-- Panneau des métriques et boutons d'action -->
+            <div class="flex-1 bg-oled px-3 pt-3 pb-4 flex flex-col gap-3 max-w-2xl mx-auto w-full">
+
+                <!-- Vitesse en grand format + Chrono -->
+                <div class="bg-surface border border-zinc-800 rounded-2xl p-3.5 flex items-center justify-between shadow-lg">
+                    <div>
+                        <div class="text-[11px] font-bold uppercase tracking-wider text-zinc-400">Vitesse en direct</div>
+                        <div class="flex items-baseline gap-1.5 mt-0.5">
+                            <span id="speedValue" class="text-5xl font-black tracking-tight text-white tabular-nums">0.0</span>
+                            <span class="text-sm font-bold text-zinc-400">km/h</span>
+                        </div>
+                        <div id="maxSpeedLabel" class="text-[11px] text-zinc-500 font-medium mt-0.5">Max: 0 km/h</div>
+                    </div>
+
+                    <div class="text-right">
+                        <div class="text-[11px] font-bold uppercase tracking-wider text-zinc-400">Durée</div>
+                        <div id="timerValue" class="text-2xl sm:text-3xl font-extrabold text-blue-400 tabular-nums mt-1">00:00:00</div>
+                        <div id="modeBadgeLabel" class="text-xs font-semibold text-zinc-300 mt-1">🚗 Auto</div>
+                    </div>
+                </div>
+
+                <!-- Grille Distance / Altitude / Pas (visible en mode À pieds) -->
+                <div class="grid grid-cols-2 gap-2.5">
+                    <div class="bg-surface border border-zinc-800 rounded-2xl p-3">
+                        <div class="flex items-center gap-1.5 text-[11px] font-bold uppercase text-zinc-400">
+                            <i class="ph ph-path text-emerald-400 text-sm"></i>
+                            Distance
+                        </div>
+                        <div class="flex items-baseline gap-1 mt-1">
+                            <span id="distanceValue" class="text-2xl font-black text-white tabular-nums">0.00</span>
+                            <span class="text-xs font-bold text-zinc-400">km</span>
+                        </div>
+                    </div>
+
+                    <div class="bg-surface border border-zinc-800 rounded-2xl p-3">
+                        <div class="flex items-center gap-1.5 text-[11px] font-bold uppercase text-zinc-400">
+                            <i class="ph ph-mountains text-amber-400 text-sm"></i>
+                            Altitude
+                        </div>
+                        <div class="flex items-baseline gap-1 mt-1">
+                            <span id="altitudeValue" class="text-2xl font-black text-white tabular-nums">--</span>
+                            <span class="text-xs font-bold text-zinc-400">m</span>
+                        </div>
+                    </div>
+
+                    <!-- Compteur de pas (uniquement en mode À pieds) -->
+                    <div id="stepsCard" class="hidden col-span-2 bg-surface border border-blue-500/40 rounded-2xl p-3 flex items-center justify-between">
+                        <div class="flex items-center gap-2.5">
+                            <div class="w-10 h-10 rounded-xl bg-blue-500/15 text-blue-400 flex items-center justify-center">
+                                <i class="ph ph-footprints text-2xl"></i>
+                            </div>
+                            <div>
+                                <div class="text-[11px] font-bold uppercase text-blue-300">Nombre de pas estimé</div>
+                                <div class="text-xs text-zinc-400">Calculé selon la distance parcourue (0,75 m/pas)</div>
+                            </div>
+                        </div>
+                        <span id="stepsValue" class="text-2xl font-black text-white tabular-nums">0</span>
+                    </div>
+                </div>
+
+                <!-- Contrôles principaux : Démarrer / Pause-Reprendre / Arrêter -->
+                <div class="grid grid-cols-3 gap-2 pt-1">
+                    <button id="startBtn" type="button"
+                            class="py-3.5 px-2 rounded-2xl bg-blue-600 hover:bg-blue-500 active:scale-[0.97] text-white font-bold text-sm flex items-center justify-center gap-1.5 shadow-lg shadow-blue-900/30 transition">
+                        <i class="ph-fill ph-play text-xl"></i>
+                        <span>Démarrer</span>
+                    </button>
+
+                    <button id="pauseBtn" type="button" disabled
+                            class="py-3.5 px-2 rounded-2xl bg-zinc-800 opacity-40 active:scale-[0.97] text-white font-bold text-sm flex items-center justify-center gap-1.5 shadow-lg transition">
+                        <i id="pauseIcon" class="ph-fill ph-pause text-xl"></i>
+                        <span id="pauseText">Pause</span>
+                    </button>
+
+                    <button id="stopBtn" type="button" disabled
+                            class="py-3.5 px-2 rounded-2xl bg-zinc-800 opacity-40 hover:bg-red-600/25 active:scale-[0.97] text-red-400 border border-zinc-700 font-bold text-sm flex items-center justify-center gap-1.5 transition">
+                        <i class="ph-fill ph-stop text-xl"></i>
+                        <span>Arrêter</span>
+                    </button>
+                </div>
+            </div>
+        </section>
+
+        <!-- ========================================================= -->
+        <!-- ONGLET 2 : APPAREIL PHOTO NATIF GÉOLOCALISÉ               -->
+        <!-- ========================================================= -->
+        <section id="tab-camera" class="hidden absolute inset-0 bg-oled overflow-y-auto p-4">
+            <div class="max-w-lg mx-auto flex flex-col items-center text-center gap-5 pt-4 pb-8">
+                <div class="w-20 h-20 rounded-3xl bg-blue-500/15 border border-blue-500/40 text-blue-400 flex items-center justify-center shadow-lg">
+                    <i class="ph ph-camera text-4xl"></i>
+                </div>
+
+                <div>
+                    <h2 class="text-xl font-extrabold text-white">Prendre une photo géolocalisée</h2>
+                    <p class="text-sm text-zinc-400 mt-1.5 leading-relaxed">
+                        Déclenchez l'appareil photo natif de votre téléphone pendant votre trajet. Chaque cliché est automatiquement lié à votre position GPS, altitude, vitesse et horodatage.
+                    </p>
+                </div>
+
+                <!-- Input natif appareil photo mobile -->
+                <input id="cameraInput" type="file" accept="image/*" capture="environment" class="hidden">
+
+                <button id="openCameraBtn" type="button"
+                        class="w-full py-4 rounded-2xl bg-blue-600 hover:bg-blue-500 active:scale-[0.98] text-white font-extrabold text-base flex items-center justify-center gap-2.5 shadow-xl shadow-blue-900/40 transition">
+                    <i class="ph-fill ph-camera text-2xl"></i>
+                    <span>Ouvrir l'appareil photo</span>
+                </button>
+
+                <!-- État GPS actuel pour la photo -->
+                <div class="w-full bg-surface border border-zinc-800 rounded-2xl p-4 text-left space-y-2 text-xs">
+                    <div class="font-bold text-zinc-300 uppercase tracking-wider text-[11px] mb-1">Métadonnées qui seront enregistrées</div>
+                    <div class="flex justify-between"><span class="text-zinc-400">Position GPS</span><span id="camCoords" class="font-mono text-zinc-200">En attente…</span></div>
+                    <div class="flex justify-between"><span class="text-zinc-400">Altitude</span><span id="camAlt" class="font-semibold text-zinc-200">-- m</span></div>
+                    <div class="flex justify-between"><span class="text-zinc-400">Vitesse</span><span id="camSpeed" class="font-semibold text-zinc-200">0.0 km/h</span></div>
+                    <div class="flex justify-between"><span class="text-zinc-400">Mode</span><span id="camMode" class="font-semibold text-zinc-200">🚗 Auto</span></div>
+                </div>
+
+                <!-- Aperçu dernière photo prise -->
+                <div id="lastPhotoCard" class="hidden w-full bg-surface border border-zinc-800 rounded-2xl overflow-hidden text-left">
+                    <img id="lastPhotoImg" src="" alt="Dernière photo prise" class="w-full h-56 object-cover">
+                    <div class="p-3 flex items-center justify-between text-xs text-zinc-300">
+                        <span id="lastPhotoInfo">Photo ajoutée au parcours</span>
+                        <span class="px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-400 font-bold">Géolocalisée</span>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        <!-- ========================================================= -->
+        <!-- ONGLET 3 : GALERIE DES PHOTOS DU PARCOURS                 -->
+        <!-- ========================================================= -->
+        <section id="tab-gallery" class="hidden absolute inset-0 bg-oled overflow-y-auto p-4">
+            <div class="max-w-2xl mx-auto pb-8">
+                <div class="flex items-center justify-between mb-4">
+                    <h2 class="text-lg font-extrabold text-white">Galerie du parcours</h2>
+                    <span id="galleryCountBadge" class="text-xs font-bold px-2.5 py-1 rounded-full bg-surface border border-zinc-700 text-zinc-300">0 photo</span>
+                </div>
+
+                <div id="galleryEmpty" class="bg-surface border border-zinc-800 rounded-2xl p-8 text-center">
+                    <i class="ph ph-images text-4xl text-zinc-600 mb-2"></i>
+                    <p class="text-sm font-semibold text-zinc-300">Aucune photo enregistrée pour l'instant.</p>
+                    <p class="text-xs text-zinc-500 mt-1">Utilisez l'onglet <strong>Photo</strong> pendant votre trajet pour ajouter des clichés.</p>
+                </div>
+
+                <div id="galleryGrid" class="grid grid-cols-2 sm:grid-cols-3 gap-3"></div>
+            </div>
+        </section>
+
+        <!-- ========================================================= -->
+        <!-- ONGLET 4 : REPLAY, VIDÉO WebM & EXPORT GPX                -->
+        <!-- ========================================================= -->
+        <section id="tab-replay" class="hidden absolute inset-0 bg-oled flex flex-col overflow-y-auto no-scrollbar">
+
+            <!-- Zone Carte Replay + Superposition Photo automatique -->
+            <div id="replayContainer" class="relative w-full shrink-0 bg-zinc-950 border-b border-zinc-800" style="height: 44vh; min-height: 300px;">
+                <div id="replayMap" class="w-full h-full"></div>
+
+                <!-- Badge télémétrie en direct pendant le replay -->
+                <div class="absolute left-3 top-3 z-[400] bg-oled/85 backdrop-blur border border-zinc-700 rounded-xl px-3 py-1.5 text-xs flex items-center gap-3 shadow-lg">
+                    <div><span class="text-zinc-400">Vitesse:</span> <strong id="replaySpeedVal" class="text-white">0.0 km/h</strong></div>
+                    <div><span class="text-zinc-400">Alt:</span> <strong id="replayAltVal" class="text-white">-- m</strong></div>
+                    <div><span class="text-zinc-400">Dist:</span> <strong id="replayDistVal" class="text-emerald-400">0.00 km</strong></div>
+                </div>
+
+                <!-- Superposition automatique de la photo prise à cet endroit -->
+                <div id="replayPhotoOverlay" class="hidden absolute right-3 bottom-3 left-3 sm:left-auto sm:w-64 z-[450] bg-surface/95 backdrop-blur border-2 border-emerald-500 rounded-2xl overflow-hidden shadow-2xl transition-all">
+                    <img id="replayPhotoImg" src="" alt="Photo du parcours" class="w-full h-36 object-cover">
+                    <div class="p-2 flex items-center justify-between text-[11px] text-zinc-200">
+                        <span id="replayPhotoMeta" class="font-semibold truncate">Photo géolocalisée</span>
+                        <i class="ph-fill ph-map-pin text-emerald-400 text-sm shrink-0"></i>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Contrôles du Replay, Enregistrement Vidéo WebM & Export GPX -->
+            <div class="flex-1 p-4 max-w-2xl mx-auto w-full flex flex-col gap-4 pb-8">
+
+                <!-- Curseur temporel -->
+                <div class="bg-surface border border-zinc-800 rounded-2xl p-3.5 space-y-2.5">
+                    <div class="flex items-center justify-between text-xs font-semibold">
+                        <span class="text-zinc-400">Progression du parcours</span>
+                        <span id="replayProgressLabel" class="text-white tabular-nums">0 / 0 points</span>
+                    </div>
+                    <input id="replaySlider" type="range" min="0" max="0" value="0" class="replay-slider w-full">
+                    <div class="flex items-center gap-2 pt-1">
+                        <button id="replayPlayBtn" type="button"
+                                class="flex-1 py-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 active:scale-[0.98] text-white font-bold text-sm flex items-center justify-center gap-1.5 shadow-lg transition">
+                            <i id="replayPlayIcon" class="ph-fill ph-play text-lg"></i>
+                            <span id="replayPlayText">Lecture</span>
+                        </button>
+
+                        <button id="replaySpeedBtn" type="button"
+                                class="px-4 py-3 rounded-xl bg-surfaceLight border border-zinc-700 text-white font-bold text-sm active:scale-[0.98] transition">
+                            x1
+                        </button>
+                    </div>
+                </div>
+
+                <!-- Actions Export : Vidéo WebM & GPX -->
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <button id="recordVideoBtn" type="button"
+                            class="py-3.5 px-4 rounded-2xl bg-purple-600 hover:bg-purple-500 active:scale-[0.98] text-white font-bold text-sm flex items-center justify-center gap-2 shadow-lg transition">
+                        <i id="recordVideoIcon" class="ph-fill ph-video-camera text-xl"></i>
+                        <span id="recordVideoText">Enregistrer en vidéo WebM</span>
+                    </button>
+
+                    <button id="exportGpxBtn" type="button"
+                            class="py-3.5 px-4 rounded-2xl bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-500/50 active:scale-[0.98] text-emerald-300 font-bold text-sm flex items-center justify-center gap-2 shadow-lg transition">
+                        <i class="ph ph-download-simple text-xl"></i>
+                        <span>Exporter le parcours (.GPX)</span>
+                    </button>
+                </div>
+
+                <p class="text-[11px] text-zinc-500 text-center leading-relaxed">
+                    Le fichier <strong>.GPX</strong> inclut le tracé complet (<code>&lt;trkpt&gt;</code> avec altitude et horodatage) ainsi que chaque photo en waypoint (<code>&lt;wpt&gt;</code>).
+                </p>
+            </div>
+        </section>
+
+    </main>
+
+    <!-- BARRE DE NAVIGATION INFÉRIEURE PAR ONGLETS -->
+    <nav class="shrink-0 z-30 bg-surface border-t border-zinc-800 px-2 py-1.5 grid grid-cols-4 gap-1">
+        <button data-tab="dashboard" type="button" class="nav-btn active flex flex-col items-center justify-center py-2 rounded-xl text-blue-400 bg-blue-500/10 font-bold text-[11px] transition">
+            <i class="ph-fill ph-speedometer text-xl mb-0.5"></i>
+            <span>Tableau</span>
+        </button>
+        <button data-tab="camera" type="button" class="nav-btn flex flex-col items-center justify-center py-2 rounded-xl text-zinc-400 hover:text-zinc-200 font-semibold text-[11px] transition">
+            <i class="ph ph-camera text-xl mb-0.5"></i>
+            <span>Photo</span>
+        </button>
+        <button data-tab="gallery" type="button" class="nav-btn flex flex-col items-center justify-center py-2 rounded-xl text-zinc-400 hover:text-zinc-200 font-semibold text-[11px] transition">
+            <i class="ph ph-images text-xl mb-0.5"></i>
+            <span>Galerie</span>
+        </button>
+        <button data-tab="replay" type="button" class="nav-btn flex flex-col items-center justify-center py-2 rounded-xl text-zinc-400 hover:text-zinc-200 font-semibold text-[11px] transition">
+            <i class="ph ph-film-strip text-xl mb-0.5"></i>
+            <span>Replay/GPX</span>
+        </button>
+    </nav>
+
+    <!-- NOTIFICATION TOAST (remplace alert) -->
+    <div id="toast" class="pointer-events-none opacity-0 transition-opacity duration-300 fixed top-16 left-1/2 -translate-x-1/2 z-[1000] max-w-[90vw] px-4 py-2.5 rounded-2xl bg-zinc-900/95 border border-zinc-700 text-white text-xs font-bold shadow-2xl text-center"></div>
+
+    <!-- POPOVER / FICHE MÉTÉO & SÉLECTEUR DE CALENDRIER -->
+    <div id="weatherPopover" class="hidden fixed inset-0 z-[1050] bg-black/60 backdrop-blur-xs flex items-start justify-end p-3 pt-16">
+        <div id="weatherPopoverCard" class="w-full max-w-xs bg-surface border border-zinc-700 rounded-2xl shadow-2xl p-4 flex flex-col gap-3 text-left">
+            <div class="flex items-center justify-between">
+                <div class="flex items-center gap-2">
+                    <i class="ph-fill ph-cloud-sun text-blue-400 text-xl"></i>
+                    <h3 class="text-sm font-extrabold text-white">Météo par date</h3>
+                </div>
+                <button id="closeWeatherPopover" type="button" class="p-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-300">
+                    <i class="ph ph-x text-base"></i>
+                </button>
+            </div>
+
+            <!-- Sélecteur de date (calendrier) -->
+            <div class="flex flex-col gap-1.5">
+                <label for="weatherDateInput" class="text-[11px] font-bold uppercase tracking-wider text-zinc-400">Choisir une date</label>
+                <div class="flex items-center gap-2">
+                    <input id="weatherDateInput" type="date"
+                           class="flex-1 bg-oled border border-zinc-700 text-white text-xs font-semibold rounded-xl px-3 py-2 focus:outline-none focus:ring-2 focus:ring-blue-500">
+                    <button id="weatherTodayBtn" type="button"
+                            class="shrink-0 px-3 py-2 rounded-xl bg-blue-600/20 hover:bg-blue-600/30 border border-blue-500/40 text-blue-300 text-xs font-bold transition">
+                        Aujourd'hui
+                    </button>
+                </div>
+                <span class="text-[10px] text-zinc-500">Historique (archive) ou prévisions jusqu'à +15 jours.</span>
+            </div>
+
+            <!-- Résumé détaillé -->
+            <div class="bg-oled border border-zinc-800 rounded-xl p-3 flex items-center gap-3">
+                <span id="weatherDetailIcon" class="text-3xl leading-none">🌤️</span>
+                <div class="flex-1 min-w-0">
+                    <div id="weatherDetailDate" class="text-xs font-bold text-white truncate">Aujourd'hui</div>
+                    <div id="weatherDetailCondition" class="text-[11px] text-zinc-400">Chargement…</div>
+                </div>
+            </div>
+
+            <div class="grid grid-cols-2 gap-2 text-xs">
+                <div class="bg-oled border border-zinc-800 rounded-xl p-2.5">
+                    <div class="text-[10px] font-bold uppercase text-zinc-400">Températures</div>
+                    <div id="weatherDetailTemp" class="text-sm font-extrabold text-white mt-0.5">-- °C</div>
+                </div>
+                <div class="bg-oled border border-zinc-800 rounded-xl p-2.5">
+                    <div class="text-[10px] font-bold uppercase text-zinc-400">Vent</div>
+                    <div id="weatherDetailWind" class="text-sm font-extrabold text-white mt-0.5">-- km/h</div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- MODALE PLEIN ÉCRAN POUR LES PHOTOS -->
+    <div id="photoModal" class="hidden fixed inset-0 z-[1100] bg-black/95 backdrop-blur flex flex-col items-center justify-center p-4">
+        <button id="closePhotoModal" type="button" class="absolute top-4 right-4 p-3 rounded-full bg-zinc-800 text-white border border-zinc-600">
+            <i class="ph ph-x text-xl"></i>
+        </button>
+        <img id="modalImg" src="" alt="Photo agrandie" class="max-w-full max-h-[75vh] rounded-2xl object-contain shadow-2xl">
+        <div id="modalCaption" class="mt-3 text-xs text-zinc-300 text-center"></div>
+    </div>
+
+    <script>
+        // ==================== ÉTAT GLOBAL (100% GPS RÉEL, AUCUNE SIMULATION) ====================
+        const state = {
+            mode: 'auto', // 'auto' | 'moto' | 'velo' | 'pied'
+            isRecording: false,
+            isPaused: false,
+            justResumed: false, // Empêche les sauts parasites de distance à la reprise
+            watchId: null,
+            timerInterval: null,
+            elapsedSeconds: 0,
+
+            // Données GPS réelles
+            trackPoints: [], // { lat, lon, alt, speed, timestamp, distCum }
+            photos: [],      // { id, dataUrl, lat, lon, alt, speed, timestamp, pointIndex }
+            totalDistanceKm: 0,
+            maxSpeedKmh: 0,
+            currentSpeedKmh: 0,
+            currentAltM: null,
+            currentPos: { lat: 50.706, lon: 3.261 },
+            weatherFetched: false,
+            selectedWeatherDate: null, // format 'YYYY-MM-DD'
+            currentLayerKey: 'osm',
+
+            // Replay & Vidéo WebM
+            replayIndex: 0,
+            replayPlaying: false,
+            replaySpeed: 1,
+            replayTimer: null,
+            mediaRecorder: null,
+            recordedChunks: [],
+            isRecordingVideo: false
+        };
+
+        const modeConfig = {
+            auto: { label: 'Auto', emoji: '🚗', stepLengthM: 0 },
+            moto: { label: 'Moto', emoji: '🏍️', stepLengthM: 0 },
+            velo: { label: 'Vélo', emoji: '🚴', stepLengthM: 0 },
+            pied: { label: 'À pieds', emoji: '🚶', stepLengthM: 0.75 }
+        };
+
+        // ==================== UTILITAIRES ====================
+        let toastTimeout = null;
+        function showToast(msg) {
+            const toast = document.getElementById('toast');
+            toast.textContent = msg;
+            toast.classList.remove('opacity-0');
+            clearTimeout(toastTimeout);
+            toastTimeout = setTimeout(() => toast.classList.add('opacity-0'), 3200);
+        }
+
+        function haversineKm(lat1, lon1, lat2, lon2) {
+            const R = 6371;
+            const dLat = (lat2 - lat1) * Math.PI / 180;
+            const dLon = (lon2 - lon1) * Math.PI / 180;
+            const a = Math.sin(dLat / 2) ** 2 +
+                      Math.cos(lat1 * Math.PI / 180) * Math.cos(lat2 * Math.PI / 180) *
+                      Math.sin(dLon / 2) ** 2;
+            return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+        }
+
+        function formatDuration(totalSec) {
+            const h = String(Math.floor(totalSec / 3600)).padStart(2, '0');
+            const m = String(Math.floor((totalSec % 3600) / 60)).padStart(2, '0');
+            const s = String(totalSec % 60).padStart(2, '0');
+            return `${h}:${m}:${s}`;
+        }
+
+        function escapeXml(str) {
+            return String(str).replace(/[<>&'"]/g, (c) => ({
+                '<': '&lt;', '>': '&gt;', '&': '&amp;', "'": '&apos;', '"': '&quot;'
+            }[c]));
+        }
+
+        // ==================== CARTES LEAFLET (ARCGIS/ESRI & CYCLOSM) ====================
+        let map, trackPolyline, currentMarker, photoMarkersLayer;
+        let replayMap, replayTrackFull, replayTrackActive, replayCursor, replayPhotoLayer;
+        let activeBaseLayer = null;
+        let activeReplayLayer = null;
+
+        function createBaseLayer(key) {
+            switch (key) {
+                case 'satellite':
+                    return L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', {
+                        attribution: 'Tiles &copy; Esri', maxZoom: 19
+                    });
+                case 'hybrid':
+                    return L.layerGroup([
+                        L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', { maxZoom: 19 }),
+                        L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}', { maxZoom: 19 })
+                    ]);
+                case 'topo':
+                    return L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Topo_Map/MapServer/tile/{z}/{y}/{x}', {
+                        attribution: 'Tiles &copy; Esri', maxZoom: 19
+                    });
+                case 'relief':
+                    return L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Shaded_Relief/MapServer/tile/{z}/{y}/{x}', {
+                        attribution: 'Tiles &copy; Esri', maxZoom: 13
+                    });
+                case 'light':
+                    return L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_Base/MapServer/tile/{z}/{y}/{x}', {
+                        attribution: 'Tiles &copy; Esri', maxZoom: 16
+                    });
+                case 'dark':
+                    return L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}', {
+                        attribution: 'Tiles &copy; Esri', maxZoom: 16
+                    });
+                case 'cycle':
+                    return L.tileLayer('https://{s}.tile-cyclosm.openstreetmap.fr/cyclosm/{z}/{x}/{y}.png', {
+                        attribution: '&copy; CyclOSM', maxZoom: 19
+                    });
+                case 'osm':
+                default:
+                    return L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}', {
+                        attribution: 'Tiles &copy; Esri', maxZoom: 19
+                    });
+            }
+        }
+
+        function setBaseLayer(key) {
+            state.currentLayerKey = key;
+            if (map) {
+                if (activeBaseLayer) map.removeLayer(activeBaseLayer);
+                activeBaseLayer = createBaseLayer(key).addTo(map);
+            }
+            if (replayMap) {
+                if (activeReplayLayer) replayMap.removeLayer(activeReplayLayer);
+                activeReplayLayer = createBaseLayer(key).addTo(replayMap);
+            }
+        }
+
+        function initMaps() {
+            if (typeof L === 'undefined') {
+                showToast('Erreur de chargement de la bibliothèque de carte (Leaflet).');
+                return;
+            }
+
+            map = L.map('map', { zoomControl: true }).setView([state.currentPos.lat, state.currentPos.lon], 14);
+            activeBaseLayer = createBaseLayer(state.currentLayerKey).addTo(map);
+            trackPolyline = L.polyline([], { color: '#3b82f6', weight: 5, opacity: 0.9 }).addTo(map);
+            currentMarker = L.circleMarker([state.currentPos.lat, state.currentPos.lon], {
+                radius: 8, fillColor: '#3b82f6', color: '#ffffff', weight: 3, fillOpacity: 1
+            }).addTo(map);
+            photoMarkersLayer = L.layerGroup().addTo(map);
+
+            replayMap = L.map('replayMap', { zoomControl: true }).setView([state.currentPos.lat, state.currentPos.lon], 14);
+            activeReplayLayer = createBaseLayer(state.currentLayerKey).addTo(replayMap);
+            replayTrackFull = L.polyline([], { color: '#52525b', weight: 4, opacity: 0.7 }).addTo(replayMap);
+            replayTrackActive = L.polyline([], { color: '#10b981', weight: 5, opacity: 0.95 }).addTo(replayMap);
+            replayCursor = L.circleMarker([state.currentPos.lat, state.currentPos.lon], {
+                radius: 9, fillColor: '#10b981', color: '#ffffff', weight: 3, fillOpacity: 1
+            }).addTo(replayMap);
+            replayPhotoLayer = L.layerGroup().addTo(replayMap);
+
+            document.getElementById('mapLayerSelect').addEventListener('change', (e) => {
+                setBaseLayer(e.target.value);
+            });
+
+            document.getElementById('centerMapBtn').addEventListener('click', () => {
+                map.setView([state.currentPos.lat, state.currentPos.lon], Math.max(map.getZoom(), 15), { animate: true });
+            });
+
+            setTimeout(() => map.invalidateSize(), 200);
+        }
+
+        // ==================== MÉTÉO OPEN-METEO (DIRECT, PRÉVISIONS +15J & ARCHIVE) ====================
+        function getTodayIso() {
+            const now = new Date();
+            const y = now.getFullYear();
+            const m = String(now.getMonth() + 1).padStart(2, '0');
+            const d = String(now.getDate()).padStart(2, '0');
+            return `${y}-${m}-${d}`;
+        }
+
+        function addDaysIso(isoDate, days) {
+            const d = new Date(`${isoDate}T12:00:00`);
+            d.setDate(d.getDate() + days);
+            const y = d.getFullYear();
+            const m = String(d.getMonth() + 1).padStart(2, '0');
+            const day = String(d.getDate()).padStart(2, '0');
+            return `${y}-${m}-${day}`;
+        }
+
+        function formatFrenchDate(isoDate) {
+            const today = getTodayIso();
+            if (isoDate === today) return "Aujourd'hui";
+            const d = new Date(`${isoDate}T12:00:00`);
+            return d.toLocaleDateString('fr-FR', { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' });
+        }
+
+        function formatShortDate(isoDate) {
+            if (isoDate === getTodayIso()) return "Aujourd'hui";
+            const d = new Date(`${isoDate}T12:00:00`);
+            return d.toLocaleDateString('fr-FR', { day: '2-digit', month: '2-digit' });
+        }
+
+        function getWeatherMeta(code) {
+            if (code === 0) return { icon: '☀️', label: 'Ensoleillé' };
+            if (code <= 3) return { icon: '⛅', label: 'Partiellement nuageux' };
+            if (code <= 48) return { icon: '🌫️', label: 'Brouillard' };
+            if (code <= 67) return { icon: '🌧️', label: 'Pluie' };
+            if (code <= 77) return { icon: '❄️', label: 'Neige' };
+            if (code <= 82) return { icon: '🌦️', label: 'Averses' };
+            return { icon: '⛈️', label: 'Orage' };
+        }
+
+        function initWeatherCalendar() {
+            const today = getTodayIso();
+            const maxDate = addDaysIso(today, 15);
+            const minDate = addDaysIso(today, -365);
+            const dateInput = document.getElementById('weatherDateInput');
+            dateInput.min = minDate;
+            dateInput.max = maxDate;
+            dateInput.value = today;
+            state.selectedWeatherDate = today;
+
+            // Ouverture / fermeture du popover météo
+            const popover = document.getElementById('weatherPopover');
+            document.getElementById('weatherWidgetBtn').addEventListener('click', () => {
+                popover.classList.remove('hidden');
+            });
+            document.getElementById('closeWeatherPopover').addEventListener('click', () => {
+                popover.classList.add('hidden');
+            });
+            popover.addEventListener('click', (e) => {
+                if (e.target === popover) popover.classList.add('hidden');
+            });
+
+            dateInput.addEventListener('change', (e) => {
+                if (!e.target.value) return;
+                state.selectedWeatherDate = e.target.value;
+                fetchWeather(state.currentPos.lat, state.currentPos.lon, state.selectedWeatherDate);
+            });
+
+            document.getElementById('weatherTodayBtn').addEventListener('click', () => {
+                const nowIso = getTodayIso();
+                dateInput.value = nowIso;
+                state.selectedWeatherDate = nowIso;
+                fetchWeather(state.currentPos.lat, state.currentPos.lon, nowIso);
+            });
+        }
+
+        async function fetchWeather(lat, lon, targetDateIso = null) {
+            const today = getTodayIso();
+            const dateIso = targetDateIso || state.selectedWeatherDate || today;
+            const isToday = (dateIso === today);
+
+            document.getElementById('weatherDetailDate').textContent = formatFrenchDate(dateIso);
+            document.getElementById('weatherDetailCondition').textContent = 'Chargement…';
+
+            try {
+                // Calcul de l'écart en jours par rapport à aujourd'hui
+                const diffDays = Math.round((new Date(`${dateIso}T12:00:00`) - new Date(`${today}T12:00:00`)) / 86400000);
+                let url;
+
+                if (isToday) {
+                    url = `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&current=temperature_2m,weather_code,wind_speed_10m&daily=temperature_2m_max,temperature_2m_min,wind_speed_10m_max,weather_code&start_date=${dateIso}&end_date=${dateIso}&timezone=auto`;
+                } else if (diffDays < -5) {
+                    // Dates passées au-delà de quelques jours -> API Archive
+                    url = `https://archive-api.open-meteo.com/v1/archive?latitude=${lat}&longitude=${lon}&daily=weather_code,temperature_2m_max,temperature_2m_min,wind_speed_10m_max&start_date=${dateIso}&end_date=${dateIso}&timezone=auto`;
+                } else {
+                    // Dates récentes ou prévisions jusqu'à +15 jours -> API Forecast
+                    url = `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&daily=weather_code,temperature_2m_max,temperature_2m_min,wind_speed_10m_max&start_date=${dateIso}&end_date=${dateIso}&timezone=auto`;
+                }
+
+                const res = await fetch(url);
+                if (!res.ok) throw new Error('HTTP ' + res.status);
+                const data = await res.json();
+
+                if (isToday && data.current) {
+                    const current = data.current;
+                    const meta = getWeatherMeta(current.weather_code);
+                    const tNow = Math.round(current.temperature_2m);
+                    const wind = Math.round(current.wind_speed_10m);
+                    const tMin = data.daily?.temperature_2m_min?.[0] !== undefined ? Math.round(data.daily.temperature_2m_min[0]) : null;
+                    const tMax = data.daily?.temperature_2m_max?.[0] !== undefined ? Math.round(data.daily.temperature_2m_max[0]) : null;
+
+                    document.getElementById('weatherIcon').textContent = meta.icon;
+                    document.getElementById('weatherTemp').textContent = `${tNow} °C`;
+                    document.getElementById('weatherDateLabel').textContent = `Aujourd'hui • Vent ${wind} km/h`;
+
+                    document.getElementById('weatherDetailIcon').textContent = meta.icon;
+                    document.getElementById('weatherDetailCondition').textContent = meta.label;
+                    document.getElementById('weatherDetailTemp').textContent = (tMin !== null && tMax !== null) ? `${tNow} °C (${tMin}°/${tMax}°)` : `${tNow} °C`;
+                    document.getElementById('weatherDetailWind').textContent = `${wind} km/h`;
+                } else if (data.daily && data.daily.time && data.daily.time.length > 0) {
+                    const code = data.daily.weather_code[0];
+                    const tMin = Math.round(data.daily.temperature_2m_min[0]);
+                    const tMax = Math.round(data.daily.temperature_2m_max[0]);
+                    const wind = Math.round(data.daily.wind_speed_10m_max[0]);
+                    const meta = getWeatherMeta(code);
+
+                    document.getElementById('weatherIcon').textContent = meta.icon;
+                    document.getElementById('weatherTemp').textContent = `${tMin}°/${tMax}°C`;
+                    document.getElementById('weatherDateLabel').textContent = `${formatShortDate(dateIso)} • Vent ${wind} km/h`;
+
+                    document.getElementById('weatherDetailIcon').textContent = meta.icon;
+                    document.getElementById('weatherDetailCondition').textContent = meta.label;
+                    document.getElementById('weatherDetailTemp').textContent = `Min ${tMin}° / Max ${tMax}°C`;
+                    document.getElementById('weatherDetailWind').textContent = `Max ${wind} km/h`;
+                } else {
+                    throw new Error('Données indisponibles');
+                }
+
+                state.weatherFetched = true;
+            } catch (e) {
+                document.getElementById('weatherDetailCondition').textContent = 'Météo indisponible pour cette date.';
+            }
+        }
+
+        // ==================== MODE DE DÉPLACEMENT & UI ====================
+        document.getElementById('modeSelect').addEventListener('change', (e) => {
+            state.mode = e.target.value;
+            const cfg = modeConfig[state.mode];
+            document.getElementById('modeBadgeLabel').textContent = `${cfg.emoji} ${cfg.label}`;
+            document.getElementById('camMode').textContent = `${cfg.emoji} ${cfg.label}`;
+            document.getElementById('stepsCard').classList.toggle('hidden', state.mode !== 'pied');
+            updateMetricsUI();
+        });
+
+        function updateMetricsUI() {
+            const speedEl = document.getElementById('speedValue');
+            if (state.isRecording && state.isPaused) {
+                speedEl.textContent = '0.0';
+                speedEl.classList.add('text-amber-400');
+                speedEl.classList.remove('text-white');
+            } else {
+                speedEl.textContent = state.currentSpeedKmh.toFixed(1);
+                speedEl.classList.remove('text-amber-400');
+                speedEl.classList.add('text-white');
+            }
+
+            document.getElementById('maxSpeedLabel').textContent = `Max: ${state.maxSpeedKmh.toFixed(0)} km/h`;
+            document.getElementById('distanceValue').textContent = state.totalDistanceKm.toFixed(2);
+            document.getElementById('altitudeValue').textContent = state.currentAltM !== null ? Math.round(state.currentAltM) : '--';
+            document.getElementById('timerValue').textContent = formatDuration(state.elapsedSeconds);
+
+            if (state.mode === 'pied') {
+                const steps = Math.round((state.totalDistanceKm * 1000) / modeConfig.pied.stepLengthM);
+                document.getElementById('stepsValue').textContent = steps.toLocaleString('fr-FR');
+            }
+
+            // Mise à jour infos caméra
+            document.getElementById('camCoords').textContent = `${state.currentPos.lat.toFixed(5)}, ${state.currentPos.lon.toFixed(5)}`;
+            document.getElementById('camAlt').textContent = state.currentAltM !== null ? `${Math.round(state.currentAltM)} m` : '-- m';
+            document.getElementById('camSpeed').textContent = `${(state.isPaused ? 0 : state.currentSpeedKmh).toFixed(1)} km/h`;
+        }
+
+        function setRecordingUI(active, paused = false) {
+            const startBtn = document.getElementById('startBtn');
+            const pauseBtn = document.getElementById('pauseBtn');
+            const pauseIcon = document.getElementById('pauseIcon');
+            const pauseText = document.getElementById('pauseText');
+            const stopBtn = document.getElementById('stopBtn');
+            const badge = document.getElementById('statusBadge');
+            const statusDot = document.getElementById('statusDot');
+            const statusText = document.getElementById('statusText');
+
+            if (active && !paused) {
+                startBtn.disabled = true;
+                startBtn.classList.add('opacity-40');
+                pauseBtn.disabled = false;
+                pauseBtn.className = 'py-3.5 px-2 rounded-2xl bg-amber-600 hover:bg-amber-500 active:scale-[0.97] text-white font-bold text-sm flex items-center justify-center gap-1.5 shadow-lg transition';
+                pauseIcon.className = 'ph-fill ph-pause text-xl';
+                pauseText.textContent = 'Pause';
+                stopBtn.disabled = false;
+                stopBtn.classList.remove('opacity-40');
+
+                badge.className = 'flex items-center gap-1.5 px-2.5 py-1.5 rounded-full bg-red-500/15 border border-red-500/40 text-red-400 text-xs font-extrabold tracking-wide';
+                statusDot.className = 'w-2 h-2 rounded-full bg-red-500 animate-rec';
+                statusText.textContent = 'REC';
+            } else if (active && paused) {
+                startBtn.disabled = true;
+                startBtn.classList.add('opacity-40');
+                pauseBtn.disabled = false;
+                pauseBtn.className = 'py-3.5 px-2 rounded-2xl bg-emerald-600 hover:bg-emerald-500 active:scale-[0.97] text-white font-bold text-sm flex items-center justify-center gap-1.5 shadow-lg transition';
+                pauseIcon.className = 'ph-fill ph-play text-xl';
+                pauseText.textContent = 'Reprendre';
+                stopBtn.disabled = false;
+                stopBtn.classList.remove('opacity-40');
+
+                badge.className = 'flex items-center gap-1.5 px-2.5 py-1.5 rounded-full bg-amber-500/15 border border-amber-500/40 text-amber-400 text-xs font-extrabold tracking-wide';
+                statusDot.className = 'w-2 h-2 rounded-full bg-amber-400';
+                statusText.textContent = 'PAUSE';
+            } else {
+                startBtn.disabled = false;
+                startBtn.classList.remove('opacity-40');
+                pauseBtn.disabled = true;
+                pauseBtn.className = 'py-3.5 px-2 rounded-2xl bg-zinc-800 opacity-40 active:scale-[0.97] text-white font-bold text-sm flex items-center justify-center gap-1.5 shadow-lg transition';
+                pauseIcon.className = 'ph-fill ph-pause text-xl';
+                pauseText.textContent = 'Pause';
+                stopBtn.disabled = true;
+                stopBtn.classList.add('opacity-40');
+
+                badge.classList.add('hidden');
+                badge.classList.remove('flex');
+            }
+            updateMetricsUI();
+        }
+
+        // ==================== ENREGISTREMENT GPS RÉEL ====================
+        function addTrackPoint(lat, lon, alt, speedKmh) {
+            if (state.isPaused) return;
+
+            const last = state.trackPoints[state.trackPoints.length - 1];
+            if (last && !state.justResumed) {
+                const deltaDist = haversineKm(last.lat, last.lon, lat, lon);
+                if (deltaDist < 0.002) return; // Filtre anti-dérive (< 2m)
+                state.totalDistanceKm += deltaDist;
+            }
+            state.justResumed = false;
+
+            if (speedKmh > state.maxSpeedKmh) state.maxSpeedKmh = speedKmh;
+            state.currentSpeedKmh = speedKmh;
+            state.currentAltM = alt;
+            state.currentPos = { lat, lon };
+
+            state.trackPoints.push({
+                lat, lon,
+                alt: alt !== null ? alt : 0,
+                speed: speedKmh,
+                timestamp: new Date().toISOString(),
+                distCum: state.totalDistanceKm
+            });
+
+            if (map) {
+                trackPolyline.addLatLng([lat, lon]);
+                currentMarker.setLatLng([lat, lon]);
+                map.panTo([lat, lon], { animate: true });
+            }
+
+            updateMetricsUI();
+        }
+
+        function startTimer() {
+            clearInterval(state.timerInterval);
+            state.timerInterval = setInterval(() => {
+                if (state.isRecording && !state.isPaused) {
+                    state.elapsedSeconds++;
+                    document.getElementById('timerValue').textContent = formatDuration(state.elapsedSeconds);
+                }
+            }, 1000);
+        }
+
+        document.getElementById('startBtn').addEventListener('click', () => {
+            if (!navigator.geolocation) {
+                showToast('La géolocalisation n\'est pas supportée sur cet appareil.');
+                return;
+            }
+
+            // Réinitialisation du parcours
+            state.trackPoints = [];
+            state.photos = [];
+            state.totalDistanceKm = 0;
+            state.maxSpeedKmh = 0;
+            state.currentSpeedKmh = 0;
+            state.elapsedSeconds = 0;
+            state.justResumed = false;
+            if (trackPolyline) trackPolyline.setLatLngs([]);
+            if (photoMarkersLayer) photoMarkersLayer.clearLayers();
+            renderGallery();
+
+            state.isRecording = true;
+            state.isPaused = false;
+            startTimer();
+            setRecordingUI(true, false);
+            showToast('Enregistrement GPS démarré');
+
+            state.watchId = navigator.geolocation.watchPosition(
+                (pos) => {
+                    const { latitude, longitude, altitude, speed, accuracy } = pos.coords;
+                    document.getElementById('gpsAccuracyText').textContent = `GPS ±${Math.round(accuracy)} m`;
+                    document.getElementById('gpsSignalIcon').className = 'ph ph-broadcast text-emerald-400';
+
+                    if (!state.weatherFetched) fetchWeather(latitude, longitude, state.selectedWeatherDate);
+                    if (state.isPaused) return;
+
+                    const speedKmh = (speed !== null && speed >= 0) ? speed * 3.6 : 0;
+                    addTrackPoint(latitude, longitude, altitude, speedKmh);
+                },
+                (err) => {
+                    document.getElementById('gpsAccuracyText').textContent = 'GPS refusé ou indisponible';
+                    document.getElementById('gpsSignalIcon').className = 'ph ph-warning text-red-400';
+                    showToast('Impossible d\'accéder au GPS. Vérifiez vos autorisations.');
+                },
+                { enableHighAccuracy: true, maximumAge: 1000, timeout: 15000 }
+            );
+        });
+
+        document.getElementById('pauseBtn').addEventListener('click', () => {
+            if (!state.isRecording) return;
+            state.isPaused = !state.isPaused;
+            if (!state.isPaused) state.justResumed = true;
+            setRecordingUI(true, state.isPaused);
+            showToast(state.isPaused ? '⏸️ Parcours en pause' : '▶️ Reprise du parcours');
+        });
+
+        document.getElementById('stopBtn').addEventListener('click', () => {
+            if (state.watchId !== null) {
+                navigator.geolocation.clearWatch(state.watchId);
+                state.watchId = null;
+            }
+            clearInterval(state.timerInterval);
+            state.isRecording = false;
+            state.isPaused = false;
+            state.justResumed = false;
+            setRecordingUI(false);
+            prepareReplayMap();
+            showToast('Parcours terminé ! Consultez le Replay ou exportez en GPX.');
+        });
+
+        // ==================== APPAREIL PHOTO NATIF & GALERIE ====================
+        document.getElementById('openCameraBtn').addEventListener('click', () => {
+            document.getElementById('cameraInput').click();
+        });
+
+        document.getElementById('cameraInput').addEventListener('change', (e) => {
+            const file = e.target.files[0];
+            if (!file) return;
+
+            const reader = new FileReader();
+            reader.onload = (ev) => {
+                const dataUrl = ev.target.result;
+                const photo = {
+                    id: Date.now(),
+                    dataUrl,
+                    lat: state.currentPos.lat,
+                    lon: state.currentPos.lon,
+                    alt: state.currentAltM !== null ? Math.round(state.currentAltM) : 0,
+                    speed: state.isPaused ? 0 : state.currentSpeedKmh,
+                    timestamp: new Date().toISOString(),
+                    pointIndex: Math.max(0, state.trackPoints.length - 1)
+                };
+
+                state.photos.push(photo);
+                addPhotoMarker(photo);
+                renderGallery();
+
+                // Aperçu immédiat
+                document.getElementById('lastPhotoImg').src = dataUrl;
+                document.getElementById('lastPhotoInfo').textContent = `Alt: ${photo.alt} m • ${photo.speed.toFixed(1)} km/h`;
+                document.getElementById('lastPhotoCard').classList.remove('hidden');
+
+                showToast('Photo géolocalisée ajoutée au parcours !');
+            };
+            reader.readAsDataURL(file);
+            e.target.value = '';
+        });
+
+        function addPhotoMarker(photo) {
+            if (!map) return;
+            const icon = L.divIcon({
+                className: 'custom-photo-pin',
+                html: `<div style="width:28px;height:28px;border-radius:999px;background:#10b981;border:2px solid #fff;display:flex;align-items:center;justify-content:center;color:#fff;font-size:14px;box-shadow:0 2px 8px rgba(0,0,0,0.6);">📷</div>`,
+                iconSize: [28, 28],
+                iconAnchor: [14, 14]
+            });
+
+            const marker = L.marker([photo.lat, photo.lon], { icon }).addTo(photoMarkersLayer);
+            marker.on('click', () => openPhotoModal(photo));
+        }
+
+        function renderGallery() {
+            const grid = document.getElementById('galleryGrid');
+            const empty = document.getElementById('galleryEmpty');
+            const badge = document.getElementById('galleryCountBadge');
+
+            badge.textContent = `${state.photos.length} photo${state.photos.length > 1 ? 's' : ''}`;
+            grid.innerHTML = '';
+
+            if (state.photos.length === 0) {
+                empty.classList.remove('hidden');
+                return;
+            }
+            empty.classList.add('hidden');
+
+            state.photos.forEach((photo) => {
+                const card = document.createElement('div');
+                card.className = 'bg-surface border border-zinc-800 rounded-2xl overflow-hidden cursor-pointer active:scale-95 transition';
+                card.innerHTML = `
+                    <img src="${photo.dataUrl}" alt="Photo du parcours" class="w-full h-32 object-cover">
+                    <div class="p-2 text-[10px] text-zinc-300 flex justify-between items-center">
+                        <span>${photo.speed.toFixed(0)} km/h</span>
+                        <span>${photo.alt} m</span>
+                    </div>
+                `;
+                card.addEventListener('click', () => openPhotoModal(photo));
+                grid.appendChild(card);
+            });
+        }
+
+        function openPhotoModal(photo) {
+            document.getElementById('modalImg').src = photo.dataUrl;
+            const dateStr = new Date(photo.timestamp).toLocaleTimeString('fr-FR');
+            document.getElementById('modalCaption').textContent = `${dateStr} • ${photo.speed.toFixed(1)} km/h • Alt. ${photo.alt} m (${photo.lat.toFixed(5)}, ${photo.lon.toFixed(5)})`;
+            document.getElementById('photoModal').classList.remove('hidden');
+        }
+
+        document.getElementById('closePhotoModal').addEventListener('click', () => {
+            document.getElementById('photoModal').classList.add('hidden');
+        });
+
+        // ==================== REPLAY & ENREGISTREMENT VIDÉO WebM ====================
+        function prepareReplayMap() {
+            if (!replayMap) return;
+            replayPhotoLayer.clearLayers();
+            const latLngs = state.trackPoints.map(p => [p.lat, p.lon]);
+            replayTrackFull.setLatLngs(latLngs);
+            replayTrackActive.setLatLngs([]);
+
+            const slider = document.getElementById('replaySlider');
+            slider.max = Math.max(0, state.trackPoints.length - 1);
+            slider.value = 0;
+            state.replayIndex = 0;
+
+            if (latLngs.length > 0) {
+                replayMap.fitBounds(replayTrackFull.getBounds(), { padding: [24, 24] });
+                replayCursor.setLatLng(latLngs[0]);
+            }
+
+            state.photos.forEach((photo) => {
+                const icon = L.divIcon({
+                    className: 'replay-photo-pin',
+                    html: `<div style="width:22px;height:22px;border-radius:999px;background:#10b981;border:2px solid #fff;display:flex;align-items:center;justify-content:center;font-size:11px;">📷</div>`,
+                    iconSize: [22, 22], iconAnchor: [11, 11]
+                });
+                L.marker([photo.lat, photo.lon], { icon }).addTo(replayPhotoLayer);
+            });
+
+            updateReplayStep(0);
+        }
+
+        function updateReplayStep(idx) {
+            if (state.trackPoints.length === 0) {
+                document.getElementById('replayProgressLabel').textContent = '0 / 0 points';
+                return;
+            }
+            state.replayIndex = Math.max(0, Math.min(idx, state.trackPoints.length - 1));
+            const p = state.trackPoints[state.replayIndex];
+            const activeCoords = state.trackPoints.slice(0, state.replayIndex + 1).map(pt => [pt.lat, pt.lon]);
+
+            replayTrackActive.setLatLngs(activeCoords);
+            replayCursor.setLatLng([p.lat, p.lon]);
+            replayMap.panTo([p.lat, p.lon], { animate: false });
+
+            document.getElementById('replaySlider').value = state.replayIndex;
+            document.getElementById('replayProgressLabel').textContent = `${state.replayIndex + 1} / ${state.trackPoints.length} points`;
+            document.getElementById('replaySpeedVal').textContent = `${p.speed.toFixed(1)} km/h`;
+            document.getElementById('replayAltVal').textContent = `${Math.round(p.alt)} m`;
+            document.getElementById('replayDistVal').textContent = `${p.distCum.toFixed(2)} km`;
+
+            // Superposition automatique si une photo correspond à ce point (proximité d'index)
+            const matchedPhoto = state.photos.find(ph => Math.abs(ph.pointIndex - state.replayIndex) <= 1);
+            const overlay = document.getElementById('replayPhotoOverlay');
+            if (matchedPhoto) {
+                document.getElementById('replayPhotoImg').src = matchedPhoto.dataUrl;
+                document.getElementById('replayPhotoMeta').textContent = `${matchedPhoto.speed.toFixed(0)} km/h • ${matchedPhoto.alt} m`;
+                overlay.classList.remove('hidden');
+            } else {
+                overlay.classList.add('hidden');
+            }
+        }
+
+        document.getElementById('replaySlider').addEventListener('input', (e) => {
+            updateReplayStep(parseInt(e.target.value, 10));
+        });
+
+        document.getElementById('replaySpeedBtn').addEventListener('click', (e) => {
+            const speeds = [1, 2, 4, 8];
+            const next = speeds[(speeds.indexOf(state.replaySpeed) + 1) % speeds.length];
+            state.replaySpeed = next;
+            e.target.textContent = `x${next}`;
+        });
+
+        function stopReplay() {
+            state.replayPlaying = false;
+            clearInterval(state.replayTimer);
+            document.getElementById('replayPlayIcon').className = 'ph-fill ph-play text-lg';
+            document.getElementById('replayPlayText').textContent = 'Lecture';
+        }
+
+        document.getElementById('replayPlayBtn').addEventListener('click', () => {
+            if (state.trackPoints.length < 2) {
+                showToast('Aucun parcours enregistré à lire.');
+                return;
+            }
+            if (state.replayPlaying) {
+                stopReplay();
+                return;
+            }
+            if (state.replayIndex >= state.trackPoints.length - 1) {
+                state.replayIndex = 0;
+            }
+            state.replayPlaying = true;
+            document.getElementById('replayPlayIcon').className = 'ph-fill ph-pause text-lg';
+            document.getElementById('replayPlayText').textContent = 'Pause';
+
+            const intervalMs = Math.max(80, Math.round(500 / state.replaySpeed));
+            state.replayTimer = setInterval(() => {
+                if (state.replayIndex >= state.trackPoints.length - 1) {
+                    stopReplay();
+                    return;
+                }
+                updateReplayStep(state.replayIndex + 1);
+            }, intervalMs);
+        });
+
+        // Enregistrement vidéo WebM via MediaRecorder
+        document.getElementById('recordVideoBtn').addEventListener('click', async () => {
+            if (state.isRecordingVideo && state.mediaRecorder) {
+                state.mediaRecorder.stop();
+                return;
+            }
+            if (state.trackPoints.length < 2) {
+                showToast('Enregistrez d\'abord un parcours pour capturer la vidéo.');
+                return;
+            }
+            if (!navigator.mediaDevices || !navigator.mediaDevices.getDisplayMedia) {
+                showToast('La capture vidéo n\'est pas supportée sur ce navigateur.');
+                return;
+            }
+            try {
+                const stream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: false });
+                state.recordedChunks = [];
+                state.mediaRecorder = new MediaRecorder(stream, { mimeType: 'video/webm' });
+
+                state.mediaRecorder.ondataavailable = (e) => {
+                    if (e.data.size > 0) state.recordedChunks.push(e.data);
+                };
+                state.mediaRecorder.onstop = () => {
+                    stream.getTracks().forEach(t => t.stop());
+                    const blob = new Blob(state.recordedChunks, { type: 'video/webm' });
+                    const url = URL.createObjectURL(blob);
+                    const a = document.createElement('a');
+                    a.href = url;
+                    a.download = `parcours-replay-${new Date().toISOString().slice(0, 10)}.webm`;
+                    a.click();
+                    URL.revokeObjectURL(url);
+
+                    state.isRecordingVideo = false;
+                    document.getElementById('recordVideoText').textContent = 'Enregistrer en vidéo WebM';
+                    document.getElementById('recordVideoIcon').className = 'ph-fill ph-video-camera text-xl';
+                    showToast('Vidéo WebM téléchargée !');
+                };
+
+                state.mediaRecorder.start();
+                state.isRecordingVideo = true;
+                document.getElementById('recordVideoText').textContent = 'Arrêter & sauvegarder';
+                document.getElementById('recordVideoIcon').className = 'ph-fill ph-stop-circle text-xl animate-rec';
+                showToast('Capture vidéo démarrée ! Lancez la lecture du replay.');
+            } catch (e) {
+                showToast('Capture vidéo annulée.');
+            }
+        });
+
+        // ==================== EXPORT GPX STANDARD ====================
+        document.getElementById('exportGpxBtn').addEventListener('click', () => {
+            if (state.trackPoints.length === 0) {
+                showToast('Aucun point GPS à exporter.');
+                return;
+            }
+
+            const dateStr = new Date().toISOString().slice(0, 10);
+            const name = `Parcours ${modeConfig[state.mode].label} ${dateStr}`;
+
+            let gpx = `<?xml version="1.0" encoding="UTF-8"?>\n`;
+            gpx += `<gpx version="1.1" creator="Suivi Parcours GPS" xmlns="http://www.topografix.com/GPX/1/1">\n`;
+            gpx += `  <metadata><name>${escapeXml(name)}</name><time>${new Date().toISOString()}</time></metadata>\n`;
+
+            // Photos en waypoints
+            state.photos.forEach((ph, i) => {
+                gpx += `  <wpt lat="${ph.lat}" lon="${ph.lon}">\n`;
+                gpx += `    <ele>${ph.alt}</ele>\n`;
+                gpx += `    <time>${ph.timestamp}</time>\n`;
+                gpx += `    <name>Photo ${i + 1}</name>\n`;
+                gpx += `    <desc>Vitesse: ${ph.speed.toFixed(1)} km/h | Altitude: ${ph.alt} m</desc>\n`;
+                gpx += `  </wpt>\n`;
+            });
+
+            // Tracé complet
+            gpx += `  <trk>\n    <name>${escapeXml(name)}</name>\n    <trkseg>\n`;
+            state.trackPoints.forEach(p => {
+                gpx += `      <trkpt lat="${p.lat}" lon="${p.lon}">\n`;
+                gpx += `        <ele>${Math.round(p.alt)}</ele>\n`;
+                gpx += `        <time>${p.timestamp}</time>\n`;
+                gpx += `      </trkpt>\n`;
+            });
+            gpx += `    </trkseg>\n  </trk>\n</gpx>`;
+
+            const blob = new Blob([gpx], { type: 'application/gpx+xml' });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = `parcours-${state.mode}-${dateStr}.gpx`;
+            a.click();
+            URL.revokeObjectURL(url);
+            showToast('Fichier GPX exporté avec succès !');
+        });
+
+        // ==================== NAVIGATION PAR ONGLETS ====================
+        document.querySelectorAll('.nav-btn').forEach(btn => {
+            btn.addEventListener('click', () => {
+                const target = btn.dataset.tab;
+                document.querySelectorAll('main > section').forEach(sec => sec.classList.add('hidden'));
+                document.getElementById(`tab-${target}`).classList.remove('hidden');
+
+                document.querySelectorAll('.nav-btn').forEach(b => {
+                    b.classList.remove('active', 'text-blue-400', 'bg-blue-500/10', 'font-bold');
+                    b.classList.add('text-zinc-400', 'font-semibold');
+                });
+                btn.classList.add('active', 'text-blue-400', 'bg-blue-500/10', 'font-bold');
+                btn.classList.remove('text-zinc-400', 'font-semibold');
+
+                // Forcer le recalcul de la carte à chaque changement d'onglet
+                if (target === 'dashboard' && map) {
+                    setTimeout(() => map.invalidateSize(), 150);
+                } else if (target === 'replay' && replayMap) {
+                    prepareReplayMap();
+                    setTimeout(() => replayMap.invalidateSize(), 150);
+                }
+            });
+        });
+
+        // Démarrage propre après chargement de la page
+        window.addEventListener('load', () => {
+            initMaps();
+            initWeatherCalendar();
+            fetchWeather(state.currentPos.lat, state.currentPos.lon, state.selectedWeatherDate);
+            updateMetricsUI();
+        });
+    </script>
+</body>
+</html>
